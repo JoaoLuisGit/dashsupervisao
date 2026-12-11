@@ -17,7 +17,7 @@ function plugin_version_dashsupervisao()
     return [
         'name'         => 'Dashboard Supervisão Pro',
         'version'      => PLUGIN_DASHSUPERVISAO_VERSION,
-        'author'       => 'João Luiz, Diogo Berlanda (base)',
+        'author'       => 'João Luis, Diogo Berlanda (base)',
         'license'      => 'GPLv3+',
         'homepage'     => '',
         'requirements' => [
