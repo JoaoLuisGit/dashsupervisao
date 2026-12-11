@@ -1,0 +1,15 @@
+# Configuração local (dados da organização) — não versionar
+config/*.php
+!config/*.example.php
+
+# Pacotes e logs
+*.zip
+*.rar
+*.log
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
