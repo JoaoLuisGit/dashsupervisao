@@ -2,9 +2,9 @@
 
 Dashboard de supervisão por **hierarquia de grupo requerente**: cada usuário vê os chamados abertos pelo seu grupo e por todos os subgrupos abaixo dele.
 
-**Autor:** João Luiz · **Base:** [dashglpi](https://github.com/diberlanda95/dashglpi), de Diogo Berlanda · **Licença:** GPLv3+ (ver `LICENSE`) · **Compatibilidade:** GLPI 11.0.x
+**Autor:** João Luis · **Base:** [dashglpi](https://github.com/diberlanda95/dashglpi), de Diogo Berlanda · **Licença:** GPLv3+ (ver `LICENSE`) · **Compatibilidade:** GLPI 11.0.x
 
-> Plugin derivado da estrutura do dashglpi de Diogo Berlanda, adaptado por João Luiz para supervisão por hierarquia de grupo requerente.
+> Plugin derivado da estrutura do dashglpi de Diogo Berlanda, adaptado por João Luis para supervisão por hierarquia de grupo requerente.
 
 ---
 
