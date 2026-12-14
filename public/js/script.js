@@ -13,7 +13,16 @@ let barChartInstance = null;
 let monthlyChartInstance = null;
 let ticketsCustomChartInstance = null;
 let lastFilteredTicketsForChart = [];
+let lastTotalForChart = 0; // total filtrado antes do limite de "Chamados considerados"
 let isRefreshing = false;
+// Sequência de requisições: respostas antigas (ex.: antes de trocar o grupo) são descartadas
+let dashboardReqSeq = 0;
+let ticketsReqSeq = 0;
+let rankingReqSeq = 0;
+// Grupos da hierarquia (id, name, parent_id) vindos do dashboard_data
+let hierarchyGroupsCache = [];
+// Quando true, o filtro "Grupos Requerentes" é alinhado ao grupo da Visão Geral no próximo carregamento
+let pendingRequesterGroupSync = false;
 let ticketsListCache = [];
 let ticketSortField = "id";     // "id" | "title"
 let ticketSortOrder = "desc";   // "desc" | "asc"
@@ -257,15 +266,33 @@ function toggleTheme() {
     }
 }
 
+/** Nomes do grupo selecionado + subgrupos (para pré-marcar o filtro "Grupos Requerentes") */
+function getSelectedHierarchyGroupNames() {
+    if (!selectedGroupId) return [];
+    const rootId = Number(selectedGroupId);
+    const ids = new Set([rootId]);
+    let added = true;
+    while (added) {
+        added = false;
+        hierarchyGroupsCache.forEach(g => {
+            if (!ids.has(Number(g.id)) && ids.has(Number(g.parent_id))) {
+                ids.add(Number(g.id));
+                added = true;
+            }
+        });
+    }
+    return hierarchyGroupsCache
+        .filter(g => ids.has(Number(g.id)))
+        .map(g => String(g.name || g.completename || "").trim())
+        .filter(Boolean);
+}
+
 function onGroupFilterChange(val) {
     selectedGroupId = val;
+    pendingRequesterGroupSync = true;
+    // Recarrega todas as telas com o novo grupo (carregarDadosDashboard já recarrega os chamados)
     carregarDadosDashboard(true);
-    if (document.getElementById("rankingSection")?.classList.contains("active")) {
-        carregarRanking();
-    }
-    if (document.getElementById("ticketsSection")?.classList.contains("active")) {
-        carregarChamados();
-    }
+    carregarRanking();
 }
 
 function toggleRequesterGroupsMenu(event) {
@@ -750,9 +777,11 @@ function getCustomChartConfig() {
     const typeEl = document.getElementById("customChartType");
     const paletteEl = document.getElementById("customChartPalette");
     const limitEl = document.getElementById("customChartLimit");
+    const recentEl = document.getElementById("customChartRecent");
     const legendEl = document.getElementById("customChartShowLegend");
 
     return {
+        recent: recentEl ? Number(recentEl.value) : 0,
         dimension: dimEl ? dimEl.value : "status",
         chartType: typeEl ? typeEl.value : "bar",
         palette: paletteEl ? paletteEl.value : "glpi",
@@ -762,7 +791,8 @@ function getCustomChartConfig() {
 }
 
 function onCustomChartConfigChange() {
-    renderTicketsCustomChart(lastFilteredTicketsForChart);
+    // "Chamados considerados" limita tabela e gráfico, então re-renderiza os dois
+    renderTicketsFullTable();
 }
 
 function resetCustomChartConfig() {
@@ -776,46 +806,42 @@ function resetCustomChartConfig() {
     if (typeEl) typeEl.value = "bar";
     if (paletteEl) paletteEl.value = "glpi";
     if (limitEl) limitEl.value = "8";
+    const recentEl = document.getElementById("customChartRecent");
+    if (recentEl) recentEl.value = "0";
     if (legendEl) legendEl.checked = true;
 
-    renderTicketsCustomChart(lastFilteredTicketsForChart);
+    renderTicketsFullTable();
+}
+
+/** Rótulo(s) de um chamado para a dimensão do gráfico personalizado */
+function customChartKeys(t, dimension) {
+    if (dimension === "status") {
+        return [String(t.table_status_text ?? "").trim() || "Sem status"];
+    }
+    if (dimension === "requester_group") {
+        const groups = splitMultiValues(t.requester_group);
+        return groups.length > 0 ? groups : ["Sem grupo"];
+    }
+    if (dimension === "requester_name") {
+        const people = splitMultiValues(t.requester_name);
+        return people.length > 0 ? people : ["Não informado"];
+    }
+    if (dimension === "category") {
+        return [String(t.category ?? "").trim() || "Sem categoria"];
+    }
+    if (dimension === "date") {
+        const parsed = parseTicketRowDate(t.date);
+        return [parsed ? toIsoDateOnly(parsed) : (String(t.date ?? "").trim() || "Sem data")];
+    }
+    return [];
 }
 
 function buildCustomChartSeries(tickets, dimension, limit) {
+    const list = Array.isArray(tickets) ? tickets : [];
     const counts = new Map();
 
-    (Array.isArray(tickets) ? tickets : []).forEach(t => {
-        if (dimension === "status") {
-            const val = String(t.table_status_text ?? "").trim() || "Sem status";
-            counts.set(val, (counts.get(val) || 0) + 1);
-            return;
-        }
-
-        if (dimension === "requester_group") {
-            const groups = splitMultiValues(t.requester_group);
-            const list = groups.length > 0 ? groups : ["Sem grupo"];
-            list.forEach(g => counts.set(g, (counts.get(g) || 0) + 1));
-            return;
-        }
-
-        if (dimension === "requester_name") {
-            const people = splitMultiValues(t.requester_name);
-            const list = people.length > 0 ? people : ["Não informado"];
-            list.forEach(p => counts.set(p, (counts.get(p) || 0) + 1));
-            return;
-        }
-
-        if (dimension === "category") {
-            const cat = String(t.category ?? "").trim() || "Sem categoria";
-            counts.set(cat, (counts.get(cat) || 0) + 1);
-            return;
-        }
-
-        if (dimension === "date") {
-            const parsed = parseTicketRowDate(t.date);
-            const dayKey = parsed ? toIsoDateOnly(parsed) : (String(t.date ?? "").trim() || "Sem data");
-            counts.set(dayKey, (counts.get(dayKey) || 0) + 1);
-        }
+    list.forEach(t => {
+        customChartKeys(t, dimension).forEach(k => counts.set(k, (counts.get(k) || 0) + 1));
     });
 
     let entries = Array.from(counts.entries());
@@ -826,36 +852,48 @@ function buildCustomChartSeries(tickets, dimension, limit) {
         entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "pt-BR", { sensitivity: "base" }));
     }
 
+    // Top N: exibe exatamente N itens (os de maior volume)
     if (limit > 0 && entries.length > limit) {
-        const topEntries = entries.slice(0, limit);
-        const othersTotal = entries.slice(limit).reduce((acc, [, v]) => acc + v, 0);
-        if (othersTotal > 0) {
-            topEntries.push(["Outros", othersTotal]);
-        }
-        entries = topEntries;
+        entries = entries.slice(0, limit);
     }
+
+    // Chamados representados pelos itens exibidos
+    const shownKeys = new Set(entries.map(([k]) => k));
+    const shownTickets = list.filter(t => customChartKeys(t, dimension).some(k => shownKeys.has(k))).length;
 
     return {
         labels: entries.map(([k]) => k),
-        values: entries.map(([, v]) => v)
+        values: entries.map(([, v]) => v),
+        shownTickets
     };
 }
 
-function renderTicketsCustomChart(tickets) {
-    lastFilteredTicketsForChart = Array.isArray(tickets) ? tickets : [];
+/** "Chamados considerados": mantém só os N mais recentes (por data, depois ID); 0 = todos */
+function applyRecentTicketsLimit(list) {
+    const recent = getCustomChartConfig().recent;
+    if (!(recent > 0) || list.length <= recent) return list;
+    return [...list].sort((a, b) => {
+        const da = parseTicketRowDate(a.date);
+        const db = parseTicketRowDate(b.date);
+        const diff = (db ? db.getTime() : 0) - (da ? da.getTime() : 0);
+        return diff !== 0 ? diff : Number(b.id || 0) - Number(a.id || 0);
+    }).slice(0, recent);
+}
+
+function renderTicketsCustomChart(tickets, totalAvailable) {
+    const list = Array.isArray(tickets) ? tickets : [];
+    if (typeof totalAvailable === "number") {
+        lastTotalForChart = totalAvailable;
+    } else if (list !== lastFilteredTicketsForChart) {
+        lastTotalForChart = list.length;
+    }
+    lastFilteredTicketsForChart = list;
 
     const countBadge = document.getElementById("customChartCountBadge");
     const subtitleEl = document.getElementById("customChartSubtitle");
     const canvasEl = document.getElementById("ticketsCustomChart");
 
-    const totalFiltered = lastFilteredTicketsForChart.length;
-    if (countBadge) {
-        countBadge.textContent = `${totalFiltered} ${totalFiltered === 1 ? "chamado" : "chamados"}`;
-    }
-
-    if (typeof Chart === "undefined" || !ensureCanvasReady(canvasEl)) {
-        return;
-    }
+    const totalFiltered = Math.max(lastTotalForChart, lastFilteredTicketsForChart.length);
 
     const cfg = getCustomChartConfig();
     const dimLabel = CUSTOM_CHART_DIMENSION_LABELS[cfg.dimension] || "Item";
@@ -865,6 +903,19 @@ function renderTicketsCustomChart(tickets) {
     }
 
     const series = buildCustomChartSeries(lastFilteredTicketsForChart, cfg.dimension, cfg.limit);
+
+    // Badge: chamados representados no gráfico (recentes + Top N) de total filtrado
+    if (countBadge) {
+        const label = totalFiltered === 1 ? "chamado" : "chamados";
+        countBadge.textContent = series.shownTickets < totalFiltered
+            ? `${series.shownTickets} de ${totalFiltered} ${label}`
+            : `${totalFiltered} ${label}`;
+    }
+
+    if (typeof Chart === "undefined" || !ensureCanvasReady(canvasEl)) {
+        return;
+    }
+
     const hasData = series.values.some(v => v > 0);
     const labels = hasData ? series.labels : ["Sem dados"];
     const values = hasData ? series.values : [0];
@@ -1251,7 +1302,10 @@ function renderTicketsFullTable() {
         return;
     }
 
-    const sorted = filtered.sort((a, b) => {
+    // Limita aos N chamados mais recentes (seletor "Chamados considerados")
+    const limited = applyRecentTicketsLimit(filtered);
+
+    const sorted = [...limited].sort((a, b) => {
         if (ticketSortField === "title") {
             const titleA = String(a.title ?? "").trim();
             const titleB = String(b.title ?? "").trim();
@@ -1278,7 +1332,7 @@ function renderTicketsFullTable() {
         `).join("");
     }
 
-    renderTicketsCustomChart(sorted);
+    renderTicketsCustomChart(sorted, filtered.length);
 }
 
 function buildQuery(action) {
@@ -1435,9 +1489,9 @@ function renderOpenedByUser(list) {
 }
 
 function carregarDadosDashboard(forceRefresh = false) {
-    if (isRefreshing) return;
-    if (!forceRefresh && (document.hidden || isAnyFilterMenuOpen())) return;
+    if (!forceRefresh && (isRefreshing || document.hidden || isAnyFilterMenuOpen())) return;
     isRefreshing = true;
+    const seq = ++dashboardReqSeq;
 
     fetch(buildQuery("dashboard_data"), { cache: "no-store" })
         .then(async res => {
@@ -1450,6 +1504,7 @@ function carregarDadosDashboard(forceRefresh = false) {
             }
         })
         .then(data => {
+            if (seq !== dashboardReqSeq) return; // resposta antiga
             if (!data || data.error) {
                 console.error("Retorno inválido em dashboard_data:", data);
                 return;
@@ -1458,6 +1513,7 @@ function carregarDadosDashboard(forceRefresh = false) {
             updateClockLabel(new Date());
 
             const groups = data.hierarchy?.groups || [];
+            hierarchyGroupsCache = groups;
             const userHierarchy = data.hierarchy?.user_hierarchy || [];
             const activeNames = data.hierarchy?.active_names || [];
             const summaryEl = document.getElementById("hierarchy-summary");
@@ -1506,6 +1562,7 @@ function carregarDadosDashboard(forceRefresh = false) {
         })
         .catch(err => console.error("Erro ao carregar dados do dashboard:", err))
         .finally(() => {
+            if (seq !== dashboardReqSeq) return;
             updateClockLabel(new Date());
             isRefreshing = false;
         });
@@ -1518,9 +1575,11 @@ function carregarDadosDashboard(forceRefresh = false) {
 }
 
 function carregarRanking() {
+    const seq = ++rankingReqSeq;
     fetch(buildQuery("get_ranking"), { cache: "no-store" })
         .then(res => res.json())
         .then(list => {
+            if (seq !== rankingReqSeq) return; // resposta antiga
             const container = document.getElementById("leaderboard-container");
             const topNameEl = document.getElementById("top-tech-name");
             if (!container) return;
@@ -1575,6 +1634,7 @@ function carregarRanking() {
 }
 
 function carregarChamados() {
+    const seq = ++ticketsReqSeq;
     fetch(buildQuery("tickets_list"), { cache: "no-store" })
         .then(async res => {
             const text = await res.text();
@@ -1586,6 +1646,7 @@ function carregarChamados() {
             }
         })
         .then(list => {
+            if (seq !== ticketsReqSeq) return; // resposta antiga
             const recentBody = document.getElementById("recent-tickets-body");
             const fullBody = document.getElementById("tickets-full-body");
 
@@ -1605,6 +1666,15 @@ function carregarChamados() {
             }
 
             ticketsListCache = list;
+
+            // Alinha o filtro "Grupos Requerentes" ao grupo escolhido na Visão Geral
+            if (pendingRequesterGroupSync) {
+                pendingRequesterGroupSync = false;
+                const available = getAvailableRequesterGroups(ticketsListCache);
+                const scopeNames = getSelectedHierarchyGroupNames();
+                selectedRequesterGroups = scopeNames.filter(n => available.includes(n));
+            }
+
             syncRequesterGroupsDropdown(ticketsListCache);
             syncTicketRequesterSelect(ticketsListCache);
             syncTicketStatusDropdown(ticketsListCache);
@@ -1630,6 +1700,7 @@ function carregarChamados() {
             renderTicketsFullTable();
         })
         .catch(err => {
+            if (seq !== ticketsReqSeq) return;
             console.error("Erro ao carregar chamados do grupo:", err);
             const fullBody = document.getElementById("tickets-full-body");
             if (fullBody) {
